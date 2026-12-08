@@ -53,8 +53,45 @@ async function s3(): Promise<Storage> {
   return s3Impl;
 }
 
+/**
+ * "mongo": files kept in the same MongoDB database (GridFS bucket "files"), so every server that uses
+ * the same DATABASE_URL (your PC, Vercel, …) sees the same files. A file not yet in the database but
+ * present in local storage is read from disk and copied in on first use.
+ */
+let mongoImpl: Storage | null = null;
+async function mongo(): Promise<Storage> {
+  if (mongoImpl) return mongoImpl;
+  const { MongoClient, GridFSBucket } = await import("mongodb");
+  const g = globalThis as unknown as { __gridfs?: Promise<InstanceType<typeof MongoClient>> };
+  g.__gridfs ??= new MongoClient(process.env.DATABASE_URL!).connect();
+  const bucket = new GridFSBucket((await g.__gridfs).db(), { bucketName: "files" });
+  const find = async (key: string) => (await bucket.find({ filename: key }).sort({ uploadDate: -1 }).limit(1).toArray())[0];
+  const write = (key: string, data: Buffer, contentType: string) => new Promise<void>((ok, bad) => {
+    const w = bucket.openUploadStream(key, { metadata: { contentType } });
+    w.once("finish", () => ok()).once("error", bad);
+    w.end(data);
+  });
+  const read = async (id: unknown) => { const parts: Buffer[] = []; for await (const c of bucket.openDownloadStream(id as never)) parts.push(c as Buffer); return Buffer.concat(parts); };
+  const drop = async (key: string) => { for (const f of await bucket.find({ filename: key }).toArray()) await bucket.delete(f._id); };
+  mongoImpl = {
+    async put(key, data, contentType) { await drop(key); await write(key, data, contentType); },
+    async get(key) {
+      const f = await find(key);
+      if (f) return read(f._id);
+      const disk = await local.get(key); // throws ENOENT when it is nowhere
+      await write(key, disk, "application/octet-stream").catch(() => undefined);
+      return disk;
+    },
+    async append(key, data) { const f = await find(key); const prev = f ? await read(f._id) : Buffer.alloc(0); await drop(key); await write(key, Buffer.concat([prev, data]), "application/octet-stream"); },
+    async remove(key) { await drop(key); await local.remove(key).catch(() => undefined); },
+    async exists(key) { return !!(await find(key)) || (await local.exists(key)); },
+  };
+  return mongoImpl;
+}
+
 export async function storage(): Promise<Storage> {
-  return process.env.STORAGE_DRIVER === "s3" ? s3() : local;
+  const d = process.env.STORAGE_DRIVER;
+  return d === "s3" ? s3() : d === "mongo" ? mongo() : local;
 }
 export const localPath = safe;
 export const localStream = (key: string) => createReadStream(safe(key));

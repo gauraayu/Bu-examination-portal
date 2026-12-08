@@ -38,7 +38,7 @@ export async function studentSubjects(studentId: string) {
   });
 }
 
-export const raiseInput = z.object({ resultId: z.string(), reason: z.string().trim().min(5).max(1000), supportingFileId: z.string().optional().nullable(), deadline: z.coerce.date().optional() });
+export const raiseInput = z.object({ resultId: z.string(), reason: z.string().trim().min(5).max(1000), supportingFileId: z.string().optional().nullable(), deadline: z.coerce.date().optional(), assignTo: z.string().optional().nullable() });
 export async function raiseRequest(user: SessionUser, i: z.infer<typeof raiseInput>) {
   if (!CAN_RAISE.includes(user.role)) throw forbidden();
   const r = await prisma.result.findUnique({ where: { id: i.resultId } });
@@ -51,10 +51,21 @@ export async function raiseRequest(user: SessionUser, i: z.infer<typeof raiseInp
     if (!f || f.createdById !== user.id) throw notFound("Supporting document not found");
     await prisma.storedFile.update({ where: { id: f.id }, data: { kind: "SUPPORTING_DOC", collegeId: r.collegeId } });
   }
+  // "AUTO" (or empty) = least-busy eligible teacher, "LATER" = assign from the request page, anything else = that teacher
+  const assignTo = i.assignTo == null ? "LATER" : i.assignTo.trim() || "AUTO"; // not sent (API/seed) = assign later
+  if (assignTo !== "AUTO" && assignTo !== "LATER") {
+    const c = (await reevalCandidatesForResult(r.id)).find((x) => x.facultyId === assignTo);
+    if (!c) throw unprocessable("Teacher not found");
+    if (!c.eligible) throw unprocessable(`${c.name} cannot re-evaluate this sheet: ${c.reasons.join(", ")}.`);
+  }
   const days = await getSetting("reevalDeadlineDays", r.collegeId);
   const n = await nextNumber(prisma, "REEVAL");
   const q = await prisma.reevalRequest.create({ data: { code: `RE-${new Date().getFullYear()}-${String(n).padStart(4, "0")}`, collegeId: r.collegeId, copyId: r.copyId, studentId: r.studentId, examSubjectId: r.examSubjectId, resultId: r.id, originalMarks: r.marks, reason: i.reason, supportingFileId: i.supportingFileId ?? null, deadline: i.deadline ?? new Date(Date.now() + days * 86400_000), raisedById: user.id } });
   await audit(prisma, { user, collegeId: r.collegeId, action: "REEVAL_REQUESTED", entityType: "ReevalRequest", entityId: q.id, summary: `${q.code}: ${i.reason}` });
+  if (assignTo !== "LATER") {
+    try { await assignReeval(user, q.id, assignTo === "AUTO" ? null : assignTo); }
+    catch { /* no eligible teacher right now — the request stays "pending assignment" and can be assigned from its page */ }
+  }
   return q;
 }
 
@@ -64,6 +75,17 @@ export async function raiseRequest(user: SessionUser, i: z.infer<typeof raiseInp
  */
 export async function reevalCandidates(requestId: string) {
   const q = await prisma.reevalRequest.findUniqueOrThrow({ where: { id: requestId } });
+  return candidatesFor(q);
+}
+
+/** Same list before a request exists — used by the Re-Evaluate form to offer a teacher. */
+export async function reevalCandidatesForResult(resultId: string) {
+  const r = await prisma.result.findUniqueOrThrow({ where: { id: resultId } });
+  if (!r.copyId) return [];
+  return candidatesFor({ copyId: r.copyId, examSubjectId: r.examSubjectId, collegeId: r.collegeId });
+}
+
+async function candidatesFor(q: { copyId: string; examSubjectId: string; collegeId: string }) {
   const copy = await prisma.answerCopy.findUniqueOrThrow({ where: { id: q.copyId } });
   const batch = await prisma.uploadBatch.findUniqueOrThrow({ where: { id: copy.batchId } });
   const es = await prisma.examSubject.findUniqueOrThrow({ where: { id: q.examSubjectId } });

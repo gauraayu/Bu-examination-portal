@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/auth/session";
-import { searchStudents, studentSubjects } from "@/services/reeval";
+import { reevalCandidatesForResult, searchStudents, studentSubjects } from "@/services/reeval";
 import { Badge, Card, Empty, PageHeader, Status, Table, btnClass } from "@/components/ui";
 import { ActionButton } from "@/components/client";
 
@@ -15,6 +15,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ q
   const list = await searchStudents(u, { text: sp.q, classId: sp.cls, subjectId: sp.subject });
   const student = sp.student ? await prisma.student.findUnique({ where: { id: sp.student } }) : null;
   const subs = student && (u.role === "SUPER_ADMIN" || student.collegeId === u.collegeId) ? await studentSubjects(student.id) : [];
+  const canRaise = u.role !== "REEVAL_MANAGER";
+  const teachers = new Map(await Promise.all(subs.filter((s) => s.canRequest && canRaise).map(async (s) => [s.resultId, (await reevalCandidatesForResult(s.resultId)).filter((c) => c.eligible)] as const)));
   const base = { ...(sp.q ? { q: sp.q } : {}), ...(sp.cls ? { cls: sp.cls } : {}), ...(sp.subject ? { subject: sp.subject } : {}) };
   const open = (id: string) => `/reeval/search?${new URLSearchParams({ ...base, student: id })}`;
   const close = `/reeval/search${Object.keys(base).length ? `?${new URLSearchParams(base)}` : ""}`;
@@ -45,7 +47,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ q
             <Table head={["Examination", "Subject", "Marks", "Result status", ""]}>
               {subs.map((s) => (
                 <tr key={s.resultId}><td className="td">{s.exam}</td><td className="td">{s.subject} <span className="text-ink-muted">({s.code})</span></td><td className="td num">{s.isAbsent ? "AB" : s.marks ?? "—"} / {s.maxMarks}{s.revised && <Badge tone="blue" className="ml-1">revised</Badge>}</td><td className="td"><Status s={s.status} /></td>
-                  <td className="td text-right">{s.openRequest ? <Link className="link" href={`/reeval/requests/${s.openRequest.id}`}>{s.openRequest.code} ({s.openRequest.status.toLowerCase().replace(/_/g, " ")})</Link> : s.canRequest && u.role !== "REEVAL_MANAGER" ? <ActionButton action="raiseReeval" payload={{ resultId: s.resultId }} label="Re-Evaluate" variant="primary" title={`Request re-evaluation — ${s.subject}`} fields={[{ name: "reason", label: "Reason", type: "textarea", required: true }, { name: "supportingFileId", label: "Supporting document (optional)", type: "file", accept: ".pdf,.jpg,.jpeg,.png" }, { name: "deadline", label: "Deadline (optional — default from settings)", type: "date" }]} /> : <span className="text-xs text-ink-muted">{u.role === "REEVAL_MANAGER" && s.canRequest ? "Only the College Admin can raise" : s.why || "Not available"}</span>}</td></tr>
+                  <td className="td text-right">{s.openRequest ? <Link className="link" href={`/reeval/requests/${s.openRequest.id}`}>{s.openRequest.code} ({s.openRequest.status.toLowerCase().replace(/_/g, " ")})</Link> : s.canRequest && canRaise ? <ActionButton action="raiseReeval" payload={{ resultId: s.resultId }} label="Re-Evaluate" variant="primary" title={`Request re-evaluation — ${s.subject}`} fields={[{ name: "reason", label: "Reason", type: "textarea", required: true }, { name: "supportingFileId", label: "Supporting document (optional)", type: "file", accept: ".pdf,.jpg,.jpeg,.png" }, { name: "assignTo", label: "Assign re-evaluation to", type: "select", defaultValue: "AUTO", options: [{ value: "AUTO", label: "Automatic — least busy eligible teacher" }, ...(teachers.get(s.resultId) ?? []).map((t) => ({ value: t.facultyId, label: `${t.name} (${t.employeeId}) — ${t.load} copies now` })), { value: "LATER", label: "Assign later" }], hint: (teachers.get(s.resultId) ?? []).length ? "The first evaluator, the uploader and the batch owner are not listed." : "No eligible teacher right now — the request will wait for assignment." }, { name: "deadline", label: "Deadline (optional — default from settings)", type: "date" }]} /> : <span className="text-xs text-ink-muted">{u.role === "REEVAL_MANAGER" && s.canRequest ? "Only the College Admin can raise" : s.why || "Not available"}</span>}</td></tr>
               ))}
             </Table>
           )}
