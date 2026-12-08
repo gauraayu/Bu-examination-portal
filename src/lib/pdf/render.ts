@@ -20,6 +20,11 @@ async function canvasLib() {
 
 async function pdfjs() {
   await canvasLib();
+  // Load the worker in-process ourselves: on Vercel/serverless the worker file pdf.js would import by
+  // path is not always shipped, which fails with "Setting up fake worker failed".
+  const g = globalThis as unknown as { pdfjsWorker?: unknown };
+  // @ts-expect-error -- the worker module ships without type declarations
+  if (!g.pdfjsWorker) g.pdfjsWorker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
   const lib = await import("pdfjs-dist/legacy/build/pdf.mjs");
   return lib;
 }

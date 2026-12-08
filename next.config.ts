@@ -4,7 +4,8 @@ const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   serverExternalPackages: ["@napi-rs/canvas", "pdfjs-dist", "@prisma/client", "exceljs", "mongodb"],
-  outputFileTracingIncludes: { "/api/**/*": ["./node_modules/pdfjs-dist/standard_fonts/**/*", "./node_modules/pdfjs-dist/legacy/build/**/*"] },
+  // every server route may read PDFs (pages, server actions, background jobs), so ship pdf.js files with all of them
+  outputFileTracingIncludes: { "/**/*": ["./node_modules/pdfjs-dist/standard_fonts/**/*", "./node_modules/pdfjs-dist/legacy/build/**/*", "./node_modules/pdfjs-dist/cmaps/**/*"] },
   experimental: { serverActions: { bodySizeLimit: "2mb" } },
   async headers() {
     return [{
