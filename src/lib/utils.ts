@@ -1,0 +1,10 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+export const cn = (...v: ClassValue[]) => twMerge(clsx(v));
+export const round2 = (n: number) => Math.round(n * 100) / 100;
+export const fmtDate = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—");
+export const fmtDateTime = (d: Date | string | null | undefined) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+export const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
+export const humanize = (s: string) => s.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+export const byId = <T extends { id: string }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
+export const uniq = <T,>(a: (T | null | undefined)[]) => [...new Set(a.filter((x): x is T => x != null))];

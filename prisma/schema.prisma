@@ -1,0 +1,783 @@
+// Barkatullah University, Bhopal: Digital Copy Evaluation Portal
+// MongoDB (Prisma ORM 6.19 MongoDB connector). Needs a replica set (MongoDB Atlas clusters are).
+// Run `npm run db:push` after changing this file (creates collections, indexes and validators).
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Organisation & users ─────────────────────────────
+
+enum Role {
+  SUPER_ADMIN
+  COLLEGE_ADMIN
+  FACULTY
+  UPLOADER
+  REEVAL_MANAGER
+}
+
+model College {
+  id        String   @id @default(cuid()) @map("_id")
+  code      String   @unique
+  name      String
+  address   String?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("colleges")
+}
+
+model User {
+  id                 String    @id @default(cuid()) @map("_id")
+  email              String    @unique
+  name               String
+  mobile             String?
+  passwordHash       String    @map("password_hash")
+  role               Role
+  /// null only for Super Admin (university level) and university-level re-evaluation managers
+  collegeId          String?   @map("college_id")
+  /// For UPLOADER: the faculty member this uploader works on behalf of
+  ownerFacultyId     String?   @map("owner_faculty_id")
+  isActive           Boolean   @default(true) @map("is_active")
+  mustChangePassword Boolean   @default(false) @map("must_change_password")
+  lastLoginAt        DateTime? @map("last_login_at")
+  createdById        String?   @map("created_by_id")
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  @@index([collegeId, role])
+  @@index([ownerFacultyId])
+  @@map("users")
+}
+
+model Session {
+  id         String    @id @default(cuid()) @map("_id")
+  userId     String    @map("user_id")
+  tokenHash  String    @unique @map("token_hash")
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  ip         String?
+  userAgent  String?   @map("user_agent")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at")
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid()) @map("_id")
+  collegeId  String?  @map("college_id")
+  actorId    String?  @map("actor_id")
+  actorName  String?  @map("actor_name")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  summary    String?
+  metadata   Json?
+  ip         String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([collegeId, createdAt])
+  @@index([action, entityId, createdAt])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id        String    @id @default(cuid()) @map("_id")
+  userId    String    @map("user_id")
+  title     String
+  body      String
+  link      String?
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+/// Key/value settings. collegeId null = university-wide (Super Admin).
+model Setting {
+  id        String   @id @default(cuid()) @map("_id")
+  scope     String
+  key       String
+  value     Json
+  updatedBy String?  @map("updated_by")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([scope, key])
+  @@map("settings")
+}
+
+model CodeCounter {
+  key   String @id @map("_id")
+  value Int
+
+  @@map("code_counters")
+}
+
+// ───────────────────────────── Academic structure ─────────────────────────────
+
+model Department {
+  id        String @id @default(cuid()) @map("_id")
+  collegeId String @map("college_id")
+  code      String
+  name      String
+
+  @@unique([collegeId, code])
+  @@map("departments")
+}
+
+model Course {
+  id        String @id @default(cuid()) @map("_id")
+  collegeId String @map("college_id")
+  code      String
+  name      String
+  years     Int    @default(3)
+
+  @@unique([collegeId, code])
+  @@map("courses")
+}
+
+model Branch {
+  id           String @id @default(cuid()) @map("_id")
+  collegeId    String @map("college_id")
+  courseId     String @map("course_id")
+  departmentId String @map("department_id")
+  code         String
+  name         String
+
+  @@unique([collegeId, code])
+  @@map("branches")
+}
+
+/// A class = course + branch + year + semester, e.g. "B.Sc. (PCM) — Year 2, Sem 3".
+model ClassGroup {
+  id        String @id @default(cuid()) @map("_id")
+  collegeId String @map("college_id")
+  courseId  String @map("course_id")
+  branchId  String @map("branch_id")
+  year      Int
+  semester  Int
+  name      String
+
+  @@unique([collegeId, name])
+  @@map("classes")
+}
+
+model Section {
+  id        String @id @default(cuid()) @map("_id")
+  collegeId String @map("college_id")
+  classId   String @map("class_id")
+  name      String
+
+  @@unique([classId, name])
+  @@map("sections")
+}
+
+model Subject {
+  id           String   @id @default(cuid()) @map("_id")
+  collegeId    String   @map("college_id")
+  code         String
+  name         String
+  departmentId String?  @map("department_id")
+  /// Subjects counted as equivalent for evaluator eligibility (codes)
+  equivalents  String[]
+
+  @@unique([collegeId, code])
+  @@map("subjects")
+}
+
+model Faculty {
+  id           String   @id @default(cuid()) @map("_id")
+  userId       String   @unique @map("user_id")
+  collegeId    String   @map("college_id")
+  employeeId   String   @map("employee_id")
+  departmentId String?  @map("department_id")
+  branchId     String?  @map("branch_id")
+  designation  String?
+  isAvailable  Boolean  @default(true) @map("is_available")
+  maxCopies    Int      @default(200) @map("max_copies")
+  profileDone  Boolean  @default(false) @map("profile_done")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@unique([collegeId, employeeId])
+  @@map("faculties")
+}
+
+/// Subjects a faculty teaches, optionally for specific classes/sections.
+model FacultySubject {
+  id        String  @id @default(cuid()) @map("_id")
+  facultyId String  @map("faculty_id")
+  subjectId String  @map("subject_id")
+  classId   String? @map("class_id")
+  sectionId String? @map("section_id")
+
+  @@index([subjectId])
+  @@index([facultyId])
+  @@map("faculty_subjects")
+}
+
+model Student {
+  id           String   @id @default(cuid()) @map("_id")
+  collegeId    String   @map("college_id")
+  enrollmentNo String   @unique @map("enrollment_no")
+  rollNo       String   @map("roll_no")
+  name         String
+  courseId     String   @map("course_id")
+  branchId     String   @map("branch_id")
+  classId      String   @map("class_id")
+  sectionId    String   @map("section_id")
+  year         Int
+  semester     Int
+  subjectIds   String[] @map("subject_ids")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@unique([collegeId, rollNo])
+  @@index([sectionId])
+  @@map("students")
+}
+
+// ───────────────────────────── Examinations & question papers ─────────────────────────────
+
+enum ExamStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+model Examination {
+  id        String     @id @default(cuid()) @map("_id")
+  collegeId String     @map("college_id")
+  name      String
+  type      String
+  session   String
+  courseId  String     @map("course_id")
+  branchId  String     @map("branch_id")
+  classId   String     @map("class_id")
+  semester  Int
+  status    ExamStatus @default(DRAFT)
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  @@index([collegeId, status])
+  @@map("examinations")
+}
+
+model ExamSubject {
+  id              String   @id @default(cuid()) @map("_id")
+  examinationId   String   @map("examination_id")
+  collegeId       String   @map("college_id")
+  subjectId       String   @map("subject_id")
+  examDate        DateTime @map("exam_date")
+  maxMarks        Float    @map("max_marks")
+  passMarks       Float    @map("pass_marks")
+  deadline        DateTime
+  /// The approved question paper (with verified marking scheme) used for evaluation
+  questionPaperId String?  @map("question_paper_id")
+
+  @@unique([examinationId, subjectId])
+  @@map("exam_subjects")
+}
+
+enum PaperStatus {
+  UPLOADED
+  PROCESSING
+  NEEDS_REVIEW
+  VERIFIED
+  FAILED
+}
+
+model QuestionPaper {
+  id            String      @id @default(cuid()) @map("_id")
+  collegeId     String      @map("college_id")
+  examSubjectId String      @map("exam_subject_id")
+  fileId        String      @map("file_id")
+  modelAnswerId String?     @map("model_answer_id")
+  status        PaperStatus @default(UPLOADED)
+  /// What OCR read from the paper (exam, subject, code, max marks, instructions)
+  detected      Json?
+  ocrSimulated  Boolean     @default(false) @map("ocr_simulated")
+  ocrText       String?     @map("ocr_text")
+  totalMarks    Float?      @map("total_marks")
+  uploadedById  String      @map("uploaded_by_id")
+  verifiedById  String?     @map("verified_by_id")
+  verifiedAt    DateTime?   @map("verified_at")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  @@index([examSubjectId])
+  @@map("question_papers")
+}
+
+/// One row of the marking scheme. Sub-questions have parentId.
+model SchemeQuestion {
+  id          String  @id @default(cuid()) @map("_id")
+  paperId     String  @map("paper_id")
+  parentId    String? @map("parent_id")
+  number      String
+  text        String?
+  maxMarks    Float   @map("max_marks")
+  section     String?
+  /// Questions sharing a choiceGroup are an internal choice: attempt `choiceCount` of them
+  choiceGroup String? @map("choice_group")
+  choiceCount Int?    @map("choice_count")
+  orderIndex  Int     @map("order_index")
+
+  @@index([paperId])
+  @@map("scheme_questions")
+}
+
+// ───────────────────────────── Files & jobs ─────────────────────────────
+
+model StoredFile {
+  id          String   @id @default(cuid()) @map("_id")
+  collegeId   String?  @map("college_id")
+  storageKey  String   @unique @map("storage_key")
+  fileName    String   @map("file_name")
+  mimeType    String   @map("mime_type")
+  sizeBytes   Int      @map("size_bytes")
+  sha256      String
+  pageCount   Int?     @map("page_count")
+  /// SCAN, COPY_ORIGINAL, COPY_MASKED, ANNOTATED, MAPPING, QUESTION_PAPER, MODEL_ANSWER, PAGE_IMAGE, SUPPORTING_DOC, REPORT
+  kind        String
+  /// The record this file belongs to (batch, copy, evaluation, paper, request) — used for access checks
+  refId       String?  @map("ref_id")
+  createdById String?  @map("created_by_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([sha256])
+  @@index([refId])
+  @@map("stored_files")
+}
+
+/// Resumable upload session (chunks are appended until complete).
+model UploadSession {
+  id         String   @id @default(cuid()) @map("_id")
+  userId     String   @map("user_id")
+  fileName   String   @map("file_name")
+  mimeType   String   @map("mime_type")
+  totalBytes Int      @map("total_bytes")
+  received   Int      @default(0)
+  tempKey    String   @map("temp_key")
+  fileId     String?  @map("file_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("upload_sessions")
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+model Job {
+  id          String    @id @default(cuid()) @map("_id")
+  type        String
+  status      JobStatus @default(QUEUED)
+  payload     Json
+  batchId     String?   @map("batch_id")
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(3) @map("max_attempts")
+  runAfter    DateTime  @default(now()) @map("run_after")
+  lockedAt    DateTime? @map("locked_at")
+  progress    Int       @default(0)
+  message     String?
+  error       String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  finishedAt  DateTime? @map("finished_at")
+
+  @@index([status, runAfter])
+  @@index([batchId])
+  @@map("jobs")
+}
+
+model OcrUsage {
+  id        String   @id @default(cuid()) @map("_id")
+  collegeId String?  @map("college_id")
+  examId    String?  @map("exam_id")
+  batchId   String?  @map("batch_id")
+  provider  String
+  simulated Boolean
+  kind      String
+  pages     Int
+  failed    Int      @default(0)
+  retried   Int      @default(0)
+  cached    Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("ocr_usage")
+}
+
+/// Gemini (AI reading) calls: tokens and pages, for the cost page.
+model AiUsage {
+  id           String   @id @default(cuid()) @map("_id")
+  collegeId    String?  @map("college_id")
+  examId       String?  @map("exam_id")
+  batchId      String?  @map("batch_id")
+  model        String
+  kind         String
+  pages        Int
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
+  failed       Boolean  @default(false)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([collegeId])
+  @@map("ai_usage")
+}
+
+/// OCR results by page-image hash, so identical pages are never sent twice.
+model OcrCache {
+  id        String   @id @default(cuid()) @map("_id")
+  hash      String
+  provider  String
+  result    Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([hash, provider])
+  @@map("ocr_cache")
+}
+
+// ───────────────────────────── Upload batches ─────────────────────────────
+
+enum BatchStatus {
+  DRAFT
+  PROCESSING
+  VERIFICATION
+  MASKING
+  READY
+  COMPLETED
+  SUBMITTED
+  ASSIGNED
+  IN_EVALUATION
+  EVALUATED
+}
+
+model UploadBatch {
+  id                   String      @id @default(cuid()) @map("_id")
+  code                 String      @unique
+  collegeId            String      @map("college_id")
+  examinationId        String      @map("examination_id")
+  examSubjectId        String      @map("exam_subject_id")
+  sectionId            String      @map("section_id")
+  /// The professor responsible for this batch (owner). Never replaced by the uploader.
+  responsibleFacultyId String      @map("responsible_faculty_id")
+  /// Who actually uploaded (faculty themselves or their uploader)
+  uploaderUserId       String      @map("uploader_user_id")
+  questionPaperId      String?     @map("question_paper_id")
+  status               BatchStatus @default(DRAFT)
+  totalPages           Int         @default(0) @map("total_pages")
+  ocrSimulated         Boolean     @default(false) @map("ocr_simulated")
+  completedAt          DateTime?   @map("completed_at")
+  submittedAt          DateTime?   @map("submitted_at")
+  /// Verification requests the uploader confirmed as correct (stable keys)
+  acknowledged         String[]
+  createdAt            DateTime    @default(now()) @map("created_at")
+  updatedAt            DateTime    @updatedAt @map("updated_at")
+
+  @@index([collegeId, status])
+  @@index([responsibleFacultyId])
+  @@map("upload_batches")
+}
+
+model BatchFile {
+  id        String   @id @default(cuid()) @map("_id")
+  batchId   String   @map("batch_id")
+  fileId    String   @map("file_id")
+  kind      String
+  pageCount Int      @default(0) @map("page_count")
+  status    String   @default("UPLOADED")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([batchId])
+  @@map("batch_files")
+}
+
+/// One scanned page of the bulk upload, in upload order.
+model ScanPage {
+  id             String  @id @default(cuid()) @map("_id")
+  batchId        String  @map("batch_id")
+  batchFileId    String  @map("batch_file_id")
+  pageInFile     Int     @map("page_in_file")
+  pageNo         Int     @map("page_no")
+  imageFileId    String? @map("image_file_id")
+  width          Int?
+  height         Int?
+  ocrText        String? @map("ocr_text")
+  /// Detected fields with confidence and bounding boxes
+  ocr            Json?
+  coverScore     Float   @default(0) @map("cover_score")
+  copyId         String? @map("copy_id")
+  orderInCopy    Int?    @map("order_in_copy")
+  /// Set when a page is set aside (blank, duplicate scan). It is kept, never discarded.
+  excludedReason String? @map("excluded_reason")
+
+  @@index([batchId, pageNo])
+  @@index([copyId])
+  @@map("scan_pages")
+}
+
+enum CopyStatus {
+  MATCHED
+  NEEDS_VERIFICATION
+  VERIFIED
+}
+
+/// One student's answer sheet, separated out of the bulk scan.
+model AnswerCopy {
+  id             String     @id @default(cuid()) @map("_id")
+  batchId        String     @map("batch_id")
+  collegeId      String     @map("college_id")
+  examSubjectId  String     @map("exam_subject_id")
+  seq            Int
+  studentId      String?    @map("student_id")
+  /// What OCR read on the cover page: name/roll/enrollment/copy no., confidences, boxes
+  detected       Json?
+  copyNo         String?    @map("copy_no")
+  status         CopyStatus @default(NEEDS_VERIFICATION)
+  pageCount      Int        @default(0) @map("page_count")
+  /// Anonymous evaluation ID, e.g. BU-COPY-000001 (assigned after verification)
+  anonymousId    String?    @map("anonymous_id")
+  originalFileId String?    @map("original_file_id")
+  maskedFileId   String?    @map("masked_file_id")
+  maskRegions    Json?      @map("mask_regions")
+  maskStatus     String     @default("PENDING") @map("mask_status")
+  /// What the uploader confirmed by hand: { identity, copyNo, separation, excluded } with who/when
+  confirmations  Json?
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  @@index([batchId, seq])
+  @@index([studentId])
+  @@map("answer_copies")
+}
+
+/// One row of the physical copy-number register (mapping sheet).
+model MappingEntry {
+  id           String  @id @default(cuid()) @map("_id")
+  batchId      String  @map("batch_id")
+  rowNo        Int     @map("row_no")
+  name         String?
+  rollNo       String? @map("roll_no")
+  enrollmentNo String? @map("enrollment_no")
+  copyNo       String? @map("copy_no")
+  attendance   String  @default("PRESENT")
+  studentId    String? @map("student_id")
+
+  @@index([batchId])
+  @@map("mapping_entries")
+}
+
+model BatchAbsentee {
+  id        String   @id @default(cuid()) @map("_id")
+  batchId   String   @map("batch_id")
+  studentId String   @map("student_id")
+  reason    String
+  markedBy  String   @map("marked_by")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([batchId, studentId])
+  @@map("batch_absentees")
+}
+
+/// A specific thing the uploader must check, with a plain-language message.
+model VerificationIssue {
+  id         String    @id @default(cuid()) @map("_id")
+  batchId    String    @map("batch_id")
+  copyId     String?   @map("copy_id")
+  studentId  String?   @map("student_id")
+  type       String
+  message    String
+  pages      Int[]
+  detected   Json?
+  expected   Json?
+  suggestion Json?
+  status     String    @default("OPEN")
+  resolution String?
+  resolvedBy String?   @map("resolved_by")
+  resolvedAt DateTime? @map("resolved_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([batchId, status])
+  @@map("verification_issues")
+}
+
+// ───────────────────────────── Assignment & evaluation ─────────────────────────────
+
+model BatchAssignment {
+  id           String    @id @default(cuid()) @map("_id")
+  batchId      String    @map("batch_id")
+  facultyId    String    @map("faculty_id")
+  mode         String
+  isActive     Boolean   @default(true) @map("is_active")
+  assignedById String    @map("assigned_by_id")
+  assignedAt   DateTime  @default(now()) @map("assigned_at")
+  revokedAt    DateTime? @map("revoked_at")
+  revokeReason String?   @map("revoke_reason")
+
+  @@index([batchId])
+  @@index([facultyId, isActive])
+  @@map("batch_assignments")
+}
+
+enum EvalStatus {
+  NOT_STARTED
+  DRAFT
+  SUBMITTED
+  SUPERSEDED
+}
+
+model Evaluation {
+  id                 String     @id @default(cuid()) @map("_id")
+  copyId             String     @map("copy_id")
+  facultyId          String     @map("faculty_id")
+  kind               String
+  batchAssignmentId  String?    @map("batch_assignment_id")
+  reevalAssignmentId String?    @map("reeval_assignment_id")
+  status             EvalStatus @default(NOT_STARTED)
+  totalMarks         Float?     @map("total_marks")
+  overallRemarks     String?    @map("overall_remarks")
+  annotatedFileId    String?    @map("annotated_file_id")
+  startedAt          DateTime?  @map("started_at")
+  submittedAt        DateTime?  @map("submitted_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  @@index([facultyId, status])
+  @@index([copyId])
+  @@index([batchAssignmentId])
+  @@map("evaluations")
+}
+
+model QuestionMark {
+  id           String  @id @default(cuid()) @map("_id")
+  evaluationId String  @map("evaluation_id")
+  questionId   String  @map("question_id")
+  marks        Float?
+  notAttempted Boolean @default(false) @map("not_attempted")
+  remarks      String?
+
+  @@unique([evaluationId, questionId])
+  @@map("question_marks")
+}
+
+model Annotation {
+  id           String @id @default(cuid()) @map("_id")
+  evaluationId String @map("evaluation_id")
+  clientId     String @map("client_id")
+  page         Int
+  type         String
+  data         Json
+
+  @@unique([evaluationId, clientId])
+  @@map("annotations")
+}
+
+// ───────────────────────────── Results ─────────────────────────────
+
+enum ResultStatus {
+  PENDING
+  SUBMITTED
+  VERIFIED
+  PUBLISHED
+}
+
+model Result {
+  id            String       @id @default(cuid()) @map("_id")
+  collegeId     String       @map("college_id")
+  examinationId String       @map("examination_id")
+  examSubjectId String       @map("exam_subject_id")
+  studentId     String       @map("student_id")
+  sectionId     String       @map("section_id")
+  copyId        String?      @map("copy_id")
+  evaluationId  String?      @map("evaluation_id")
+  marks         Float?
+  maxMarks      Float        @map("max_marks")
+  isAbsent      Boolean      @default(false) @map("is_absent")
+  isPass        Boolean?     @map("is_pass")
+  status        ResultStatus @default(PENDING)
+  version       Int          @default(1)
+  revised       Boolean      @default(false)
+  publishedAt   DateTime?    @map("published_at")
+  publishedById String?      @map("published_by_id")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  @@unique([examSubjectId, studentId])
+  @@index([examinationId, studentId])
+  @@map("results")
+}
+
+model ResultVersion {
+  id        String   @id @default(cuid()) @map("_id")
+  resultId  String   @map("result_id")
+  version   Int
+  marks     Float?
+  reason    String
+  byUserId  String   @map("by_user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([resultId])
+  @@map("result_versions")
+}
+
+model Publication {
+  id            String   @id @default(cuid()) @map("_id")
+  collegeId     String   @map("college_id")
+  examinationId String   @map("examination_id")
+  scope         String
+  examSubjectId String?  @map("exam_subject_id")
+  sectionId     String?  @map("section_id")
+  count         Int
+  byUserId      String   @map("by_user_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@map("publications")
+}
+
+// ───────────────────────────── Re-evaluation ─────────────────────────────
+
+model ReevalRequest {
+  id               String    @id @default(cuid()) @map("_id")
+  code             String    @unique
+  collegeId        String    @map("college_id")
+  copyId           String    @map("copy_id")
+  studentId        String    @map("student_id")
+  examSubjectId    String    @map("exam_subject_id")
+  resultId         String    @map("result_id")
+  originalMarks    Float     @map("original_marks")
+  reason           String
+  supportingFileId String?   @map("supporting_file_id")
+  deadline         DateTime
+  status           String    @default("PENDING_ASSIGNMENT")
+  revisedMarks     Float?    @map("revised_marks")
+  finalMarks       Float?    @map("final_marks")
+  policy           String?
+  raisedById       String    @map("raised_by_id")
+  decidedById      String?   @map("decided_by_id")
+  decidedAt        DateTime? @map("decided_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  @@index([collegeId, status])
+  @@map("reeval_requests")
+}
+
+model ReevalAssignment {
+  id           String    @id @default(cuid()) @map("_id")
+  requestId    String    @map("request_id")
+  facultyId    String    @map("faculty_id")
+  mode         String
+  isActive     Boolean   @default(true) @map("is_active")
+  assignedById String    @map("assigned_by_id")
+  assignedAt   DateTime  @default(now()) @map("assigned_at")
+  revokedAt    DateTime? @map("revoked_at")
+
+  @@index([requestId])
+  @@index([facultyId, isActive])
+  @@map("reeval_assignments")
+}
